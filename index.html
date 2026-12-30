@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JGVRP Speedometer Horizon</title>
+    <style>
+/* Ganti warna di sini */
+:root {
+    --garis: #e4e7ea;
+    /* Warna yang mengikuti RPM diatur di script.js (RPM_COLORS) */
+    --hidup: rgb(150, 240, 210);
+    --cahaya: rgba(150, 240, 210, 0.25);
+    --nyala: #86e62c;              /* indikator aktif */
+    --bahaya: #ff5668;
+    --peringatan: #ffb52e;
+    --lampu-jauh: #3d9bff;
+    --mati: rgba(228, 231, 234, 0.3);
+}
+
+* {
+    user-select: none;
+    -webkit-user-drag: none;
+}
+
+/* Ukuran mengikuti tinggi layar: 1rem = 16px di 1080p */
+html { font-size: 1.48vh; }
+@media (max-height: 700px) { html { font-size: 10.4px; } }
+
+body {
+    margin: 0;
+    background-color: transparent !important;
+    font-family: Bahnschrift, "DIN Alternate", "Segoe UI", Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Posisi dan ukuran speedometer */
+.speedometer {
+    position: fixed;
+    right: 1.5rem;
+    bottom: 3.1rem; /* sekitar 50px di 1080p, supaya tidak menabrak UI bawaan game */
+    width: 24rem;
+}
+
+/* Busur RPM */
+.arc { fill: none; stroke: var(--garis); stroke-width: 3; }
+.redline { fill: none; stroke: var(--bahaya); stroke-width: 12; }
+.tick { stroke: var(--garis); stroke-width: 2; }
+.tick.major { stroke-width: 3.5; }
+.number { fill: var(--garis); font-size: 25px; font-weight: 600; text-anchor: middle; }
+.number { opacity: 0.6; transition: opacity 0.15s; }
+.number.passed { opacity: 1; fill: #fff; }
+#trail, #trailGlow { fill: none; stroke-dasharray: 0 200; transition: stroke-dasharray 0.08s linear; }
+#trail { stroke: var(--hidup); stroke-width: 7; }
+#trailGlow { stroke: var(--cahaya); stroke-width: 24; }
+#needle { transition: transform 0.08s linear; }
+#needle path { stroke: #fff; stroke-width: 5; stroke-linecap: round; }
+
+/* Gigi, dikelilingi cincin isi bensin */
+.hub { fill: rgba(0, 0, 0, 0.55); stroke: var(--hidup); stroke-width: 4; }
+.ring-track { fill: none; stroke: var(--mati); stroke-width: 4; }
+.ring { fill: none; stroke: var(--garis); stroke-width: 5; }
+.ring { stroke: var(--nyala); }
+.ring.mid { stroke: var(--peringatan); }
+.ring.low { stroke: var(--bahaya); }
+#gear { fill: #fff; font-size: 62px; font-weight: 700; font-style: italic; text-anchor: middle; }
+#gear, #lockIcon { transform-box: fill-box; transform-origin: center; }
+
+/* Kecepatan */
+#unit { fill: var(--garis); font-size: 32px; font-weight: 700; font-style: italic; text-anchor: end; }
+.digit { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.digit.glow { stroke: var(--cahaya); stroke-width: 22; }
+.digit.core { stroke: var(--hidup); stroke-width: 10; }
+.ghost .glow { stroke: none; }
+.ghost .core { stroke: var(--mati); }
+
+/* Indikator */
+.icon { color: var(--mati); fill: currentColor; }
+.icon.line { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.icon.on { color: var(--nyala); }
+.icon.warn { color: var(--peringatan); }
+.icon.warn.on { color: var(--peringatan); }
+.icon.bad { color: var(--bahaya); }
+.icon.beam { color: var(--lampu-jauh); }
+.value { fill: currentColor; stroke: none; font-size: 18px; font-weight: 600; text-anchor: middle; }
+.value.side { font-size: 24px; text-anchor: start; }
+.odometer { fill: var(--garis); font-size: 24px; text-anchor: end; }
+
+#headlights .high, #headlights.beam .low, #lock .open, #lock.warn .closed { display: none; }
+#headlights.beam .high, #lock.warn .open { display: inline; }
+
+.turn.on { animation: kedip 0.8s steps(1) infinite; }
+@keyframes kedip { 50% { color: var(--mati); } }
+
+/* Cahaya di belakang ikon yang aktif */
+.halo { opacity: 0; fill: currentColor; stroke: none; transition: opacity 0.25s; }
+.halo circle { fill-opacity: 0.13; }
+.on > .halo, .warn > .halo, .bad > .halo { opacity: 1; }
+.beam > .halo { opacity: 1; }
+.beam > .halo circle { fill-opacity: 0.24; }
+
+/* ===== Efek ===== */
+#flash { opacity: 0; }
+
+/* Mesin mati: panel meredup */
+#dial, #speed, #trail, #trailGlow, #needle, #unit { transition-property: opacity, transform, stroke-dasharray; }
+#dial, #speed, #unit { transition-duration: 0.5s; }
+.engine-off #dial, .engine-off #speed, .engine-off #needle, .engine-off #unit { opacity: 0.45; }
+
+/* Garis merah: lingkaran gigi berkedip sebagai tanda oper gigi */
+.shift .hub { animation: oper 0.16s steps(1) infinite; }
+.shift .redline { animation: denyut 0.16s steps(1) infinite; }
+.shift { animation: getar 0.1s linear infinite; }
+@keyframes oper { 50% { fill: var(--bahaya); stroke: #fff; } }
+@keyframes denyut { 50% { stroke: #fff; } }
+@keyframes getar {
+    25% { transform: translate(0.08rem, -0.05rem); }
+    75% { transform: translate(-0.08rem, 0.05rem); }
+}
+
+/* Peringatan berdenyut saat mesin nyala; sabuk lebih cepat kalau mobil sudah jalan */
+#fuel.bad, #health.bad, #seatbelts.bad { animation: ingat 0.9s ease-in-out infinite; }
+.moving #seatbelts.bad { animation-duration: 0.45s; }
+.engine-off #fuel.bad, .engine-off #health.bad, .engine-off #seatbelts.bad { animation: none; }
+@keyframes ingat { 50% { opacity: 0.25; } }
+
+@media (prefers-reduced-motion: reduce) {
+    .shift, .shift .hub, .shift .redline { animation: none; }
+    .shift .hub { fill: var(--bahaya); }
+}
+
+/* Garis tepi gelap supaya terbaca di latar terang */
+.odometer, .value, .number, #unit { stroke: rgba(0, 0, 0, 0.7); stroke-width: 4px; stroke-linejoin: round; paint-order: stroke; }
+
+/* Hanya untuk mode demo di browser */
+html.demo { background: linear-gradient(#8fa3b0, #c9b79c 48%, #55565a 48%, #3b3c40); min-height: 100%; }
+</style>
+</head>
+<body>
+    <!-- Titik 0,0 ada di pusat jarum -->
+    <svg class="speedometer" id="panel" viewBox="-265 -265 530 550">
+        <defs>
+            <radialGradient id="shade">
+                <stop offset="0" stop-color="#000" stop-opacity="0.6"/>
+                <stop offset="0.8" stop-color="#000" stop-opacity="0.42"/>
+                <stop offset="1" stop-color="#000" stop-opacity="0"/>
+            </radialGradient>
+            <radialGradient id="hurt">
+                <stop offset="0.3" stop-color="#ff2a3d" stop-opacity="0.15"/>
+                <stop offset="0.85" stop-color="#ff2a3d" stop-opacity="0.75"/>
+                <stop offset="1" stop-color="#ff2a3d" stop-opacity="0"/>
+            </radialGradient>
+        </defs>
+        <circle r="264" fill="url(#shade)"/>
+        <ellipse cx="110" cy="175" rx="155" ry="108" fill="url(#shade)"/>
+
+        <circle id="flash" r="264" fill="url(#hurt)"/>
+
+        <g id="dial"></g>
+        <path id="trailGlow" pathLength="100"/>
+        <path id="trail" pathLength="100"/>
+
+        <g id="left" class="icon turn" transform="translate(-34 -130)"><g class="halo"><circle r="33"/><circle r="26"/></g><path d="M-2-15-20 0-2 15V6H18V-6H-2z"/></g>
+        <g id="right" class="icon turn" transform="translate(34 -130)"><g class="halo"><circle r="33"/><circle r="26"/></g><path d="M2-15 20 0 2 15V6H-18V-6H2z"/></g>
+
+        <g id="headlights" class="icon line" transform="translate(-92 -94)"><g class="halo"><circle r="33"/><circle r="26"/></g>
+            <path d="M2-14C13-14 20-8 20 0S13 14 2 14C-3 6-3-6 2-14z"/>
+            <path class="low" d="M-6-12-20-8M-8-4-20 0M-8 4-20 8M-6 12-20 16"/>
+            <path class="high" d="M-6-12H-20M-8-4H-20M-8 4H-20M-6 12H-20"/>
+            <text class="value" y="36"></text>
+        </g>
+        <g id="seatbelts" class="icon line" transform="translate(-130 -14)"><g class="halo"><circle r="33"/><circle r="26"/></g>
+            <circle cy="-13" r="6"/><path d="M-14 19V8C-14 1-8-3 0-3S14 1 14 8V19M9-1-10 19"/>
+        </g>
+        <g id="fuel" class="icon line" transform="translate(-110 62)"><g class="halo"><circle r="33"/><circle r="26"/></g>
+            <path d="M-15 17V-13Q-15-17-11-17H2Q6-17 6-13V17M-19 17H10M-10-11H1V-3H-10zM6 1H9Q12 1 12 4V9Q12 13 15 13T18 9V-5L11-12"/>
+            <text class="value" y="38">0%</text>
+        </g>
+        <g id="lock" class="icon line" transform="translate(92 -98)"><g class="halo"><circle r="33"/><circle r="26"/></g><g id="lockIcon">
+            <rect x="-14" y="-3" width="28" height="21" rx="3"/><path d="M0 5V10"/>
+            <path class="closed" d="M-9-3V-10A9 9 0 0 1 9-10V-3"/>
+            <path class="open" d="M-9-3V-12A9 9 0 0 1 8-15"/>
+            <text class="value" y="36"></text>
+        </g></g>
+        <g id="engine" class="icon line" transform="translate(130 -14)"><g class="halo"><circle r="33"/><circle r="26"/></g>
+            <path d="M-8-7V-13M-15-13H0M-8-7H3L10 0H14V-5H19V15H14V10H10L5 17H-6L-12 10H-15V-7zM-21-3V13"/>
+        </g>
+
+        <g id="needle"><path d="M66 0H212"/></g>
+
+        <circle class="hub" r="47"/>
+        <circle class="ring-track" r="59"/>
+        <path class="ring" id="fuelRing" d="M59 0A59 59 0 1 1-59 0A59 59 0 1 1 59 0" pathLength="100" transform="rotate(119)"/>
+        <text id="gear" y="22">N</text>
+
+        <text id="unit" x="243" y="50">KMH</text>
+        <g id="speed" transform="translate(-20 225) skewX(-10) translate(0 -140)"></g>
+
+        <g id="health" class="icon line" transform="translate(-20 258)">
+            <path d="M-18 9V0L-13-3-9-11H9L13-3 18 0V9zM-13 9V13M13 9V13M-11-3H11M-12 3H-9M9 3H12"/>
+            <text class="value side" x="28" y="8">0%</text>
+        </g>
+        <text class="odometer" x="224" y="266"><tspan id="odometer">0.0</tspan> km</text>
+    </svg>
+    <script>
+// ===== Pengaturan =====
+const DEFAULT_SPEED_MODE = 0; // 0 KMH, 1 MPH, 2 Knots (dipakai sampai game memanggil setSpeedMode)
+const RPM_MAX = 9;            // angka terbesar pada busur; rpm 1.0 dari game = angka ini
+const RPM_RED = 7.5;          // awal garis merah
+const LOW_FUEL = 0.15;        // bensin merah di bawah 15%
+const MID_FUEL = 0.35;        // bensin oranye di bawah 35%
+const LOW_HEALTH = 0.3;       // kondisi merah di bawah 30%
+const MID_HEALTH = 0.6;       // kondisi oranye di bawah 60%
+const HIT_DROP = 0.02;        // kondisi turun sebanyak ini sekaligus = efek tabrakan
+
+// Warna menurut RPM: [angka pada busur, [merah, hijau, biru]]. Di antaranya bergradasi.
+const RPM_COLORS = [
+    [0, [150, 240, 210]],
+    [4, [150, 240, 210]],
+    [5.8, [255, 200, 70]],
+    [7.5, [255, 70, 90]],
+];
+
+const BELT_SOUND = true;      // bunyi kalau jalan tanpa sabuk; false = mati
+const BELT_BEEPS = 6;         // jumlah bunyi sebelum diam sendiri
+
+const START_ANGLE = 119;
+const SWEEP = 232;
+const RADIUS = 240;
+const KM_PER_MILE = 1.609344;
+const UNITS = [
+    { label: 'KMH', factor: 3.6 },
+    { label: 'MPH', factor: 2.236936 },
+    { label: 'KNOTS', factor: 1.943844 },
+];
+
+// Bentuk angka digambar sendiri supaya sama di semua komputer (kotak 64 x 140)
+const DIGITS = [
+    'M24 0H40A24 24 0 0 1 64 24V116A24 24 0 0 1 40 140H24A24 24 0 0 1 0 116V24A24 24 0 0 1 24 0z',
+    'M20 18 42 0V140',
+    'M0 26V24A24 24 0 0 1 24 0H40A24 24 0 0 1 64 24V44Q64 58 54 71L0 140H64',
+    'M0 24A24 24 0 0 1 24 0H40A24 24 0 0 1 64 24V44A24 24 0 0 1 40 68H22M40 68A24 24 0 0 1 64 92V116A24 24 0 0 1 40 140H24A24 24 0 0 1 0 116',
+    'M46 140V0L0 100H64',
+    'M60 0H6L2 62Q12 54 26 54H40A24 24 0 0 1 64 78V116A24 24 0 0 1 40 140H24A24 24 0 0 1 0 116',
+    'M64 24A24 24 0 0 0 40 0H24A24 24 0 0 0 0 24V116A24 24 0 0 0 24 140H40A24 24 0 0 0 64 116V84A24 24 0 0 0 40 60H24A24 24 0 0 0 0 84',
+    'M0 0H64L22 140',
+    'M24 0H40A24 24 0 0 1 64 24V43A24 24 0 0 1 40 67H24A24 24 0 0 1 0 43V24A24 24 0 0 1 24 0zM24 67H40A24 24 0 0 1 64 91V116A24 24 0 0 1 40 140H24A24 24 0 0 1 0 116V91A24 24 0 0 1 24 67z',
+    'M0 116A24 24 0 0 0 24 140H40A24 24 0 0 0 64 116V24A24 24 0 0 0 40 0H24A24 24 0 0 0 0 24V56A24 24 0 0 0 24 80H40A24 24 0 0 0 64 56',
+];
+
+const $ = id => document.getElementById(id);
+// Terima juga 0/1 dan teks "false"/"off", bukan hanya true/false
+const toBool = value => typeof value === 'string'
+    ? !/^(0|false|off|no|null|undefined)?$/i.test(value.trim())
+    : Boolean(value);
+const clamp01 = value => Math.min(1, Math.max(0, Number(value) || 0));
+
+function add(parent, tag, attributes) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.keys(attributes).forEach(key => node.setAttribute(key, attributes[key]));
+    return parent.appendChild(node);
+}
+
+let speedMode = DEFAULT_SPEED_MODE;
+let currentSpeed = 0; // m/s
+let currentGear = 0;
+let shownSpeed = '';
+let currentRPM = 0;
+let currentHealth = null;
+let engineOn = false;
+let belted = null; // null = game belum mengirim data sabuk
+let locked = null;
+let sweeping = false; // jarum sedang menyapu saat mesin dinyalakan
+const indicators = { left: false, right: false };
+
+// ===== Gambar busur RPM =====
+const angleAt = value => START_ANGLE + SWEEP * value / RPM_MAX;
+function point(value, radius) {
+    const angle = angleAt(value) * Math.PI / 180;
+    return [radius * Math.cos(angle), radius * Math.sin(angle)];
+}
+function arc(from, to, radius) {
+    const large = angleAt(to) - angleAt(from) > 180 ? 1 : 0;
+    return `M${point(from, radius)}A${radius} ${radius} 0 ${large} 1 ${point(to, radius)}`;
+}
+
+add($('dial'), 'path', { class: 'arc', d: arc(0, RPM_MAX, RADIUS) });
+['trail', 'trailGlow'].forEach(id => $(id).setAttribute('d', arc(0, RPM_MAX, RADIUS - 5)));
+add($('dial'), 'path', { class: 'redline', d: arc(RPM_RED, RPM_MAX, RADIUS - 5) });
+for (let i = 0; i <= RPM_MAX * 4; i++) {
+    const major = i % 4 === 0;
+    const [x1, y1] = point(i / 4, RADIUS);
+    const [x2, y2] = point(i / 4, RADIUS - (major ? 20 : 12));
+    add($('dial'), 'line', { class: major ? 'tick major' : 'tick', x1, y1, x2, y2 });
+    if (major) {
+        const [x, y] = point(i / 4, RADIUS - 38);
+        add($('dial'), 'text', { class: 'number', x, y: y + 9 }).textContent = i / 4;
+    }
+}
+
+const numbers = Array.from(document.querySelectorAll('.number'));
+const digits = [0, 1, 2].map(i => {
+    const group = add($('speed'), 'g', { transform: `translate(${i * 90} 0)` });
+    add(group, 'path', { class: 'digit glow' });
+    add(group, 'path', { class: 'digit core' });
+    return group;
+});
+
+// ===== Efek =====
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function play(id, frames, duration) {
+    if (!calm) $(id).animate(frames, { duration, easing: 'ease-out' });
+}
+
+function colorAt(value) {
+    let i = 1;
+    while (i < RPM_COLORS.length - 1 && value > RPM_COLORS[i][0]) i++;
+    const [from, a] = RPM_COLORS[i - 1];
+    const [to, b] = RPM_COLORS[i];
+    const mix = clamp01((value - from) / (to - from));
+    return a.map((channel, k) => Math.round(channel + (b[k] - channel) * mix)).join(', ');
+}
+
+function renderRPM(rpm) {
+    const value = rpm * RPM_MAX;
+    const color = colorAt(value);
+    const panel = $('panel');
+    panel.style.setProperty('--hidup', `rgb(${color})`);
+    panel.style.setProperty('--cahaya', `rgba(${color}, ${(0.18 + 0.32 * rpm).toFixed(2)})`);
+    panel.classList.toggle('shift', !sweeping && engineOn && value >= RPM_RED);
+    $('needle').style.transform = `rotate(${START_ANGLE + SWEEP * rpm}deg)`;
+    $('trail').style.strokeDasharray = $('trailGlow').style.strokeDasharray = `${rpm * 100} 200`;
+    numbers.forEach((number, i) => number.classList.toggle('passed', value >= i && value > 0));
+}
+
+// Mesin baru nyala: jarum menyapu penuh lalu kembali ke RPM asli
+function sweep() {
+    if (calm || sweeping) return;
+    sweeping = true;
+    const start = performance.now();
+    const step = now => {
+        const progress = clamp01((now - start) / 1000);
+        sweeping = progress < 1 && engineOn;
+        renderRPM(sweeping ? Math.max(currentRPM, Math.sin(progress * Math.PI)) : currentRPM);
+        if (sweeping) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+}
+
+// Bunyi peringatan sabuk, dibuat langsung tanpa file suara
+let audio = null;
+let beeps = 0;
+function beep() {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) return;
+    audio = audio || new Context();
+    if (audio.state !== 'running') { audio.resume().catch(() => {}); return; }
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.frequency.value = 880;
+    volume.gain.setValueAtTime(0.08, audio.currentTime);
+    volume.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.25);
+    tone.connect(volume);
+    volume.connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 0.25);
+}
+if (BELT_SOUND) setInterval(() => {
+    if (!engineOn || belted !== false || Math.abs(currentSpeed) <= 1) beeps = 0;
+    else if (beeps < BELT_BEEPS) { beeps++; beep(); }
+}, 1000);
+
+// ===== Tampilan =====
+function renderSpeed() {
+    const unit = UNITS[speedMode] || UNITS[0];
+    const value = Math.min(999, Math.round(Math.abs(currentSpeed) * unit.factor));
+    $('unit').textContent = unit.label;
+    const text = `00${value}`.slice(-3);
+    if (text === shownSpeed) return;
+    shownSpeed = text;
+    const firstLit = 3 - String(value).length;
+    digits.forEach((group, i) => {
+        group.setAttribute('class', i < firstLit ? 'ghost' : '');
+        group.querySelectorAll('path').forEach(path => path.setAttribute('d', DIGITS[text[i]]));
+    });
+}
+
+// Game mengirim 0 untuk netral DAN mundur: diam = N, bergerak = R
+function renderGear() {
+    const isZero = String(currentGear) === '0';
+    const isReverse = Number(currentGear) < 0 || (isZero && Math.abs(currentSpeed) > 0.5);
+    $('gear').textContent = isReverse ? 'R' : isZero ? 'N' : String(currentGear);
+}
+
+function renderLevel(id, level, lowLimit, midLimit) {
+    const low = level <= lowLimit;
+    $(id).classList.toggle('on', !low);
+    $(id).classList.toggle('warn', !low && level <= midLimit);
+    $(id).classList.toggle('bad', low);
+    $(id).querySelector('.value').textContent = `${Math.round(level * 100)}%`;
+}
+
+function setIndicator(side, state) {
+    state = toBool(state);
+    if (indicators[side] === state) return;
+    indicators[side] = state;
+    // Mulai ulang kedua animasi supaya lampu hazard berkedip bersamaan
+    $('left').classList.remove('on');
+    $('right').classList.remove('on');
+    void $('panel').getBoundingClientRect();
+    void getComputedStyle($('left')).animationName;
+    void getComputedStyle($('right')).animationName;
+    $('left').classList.toggle('on', indicators.left);
+    $('right').classList.toggle('on', indicators.right);
+}
+
+// ===== Fungsi yang dipanggil game (jangan ganti namanya) =====
+
+/** @param {boolean} state mesin nyala/mati */
+function setEngine(state) {
+    state = toBool(state);
+    if (state === engineOn) return;
+    engineOn = state;
+    $('engine').classList.toggle('on', state);
+    $('engine').classList.toggle('bad', !state);
+    $('panel').classList.toggle('engine-off', !state);
+    renderRPM(currentRPM);
+    if (state) sweep();
+}
+
+/** @param {number} speed kecepatan dalam m/s */
+function setSpeed(speed) {
+    currentSpeed = Number(speed) || 0;
+    $('panel').classList.toggle('moving', Math.abs(currentSpeed) > 1);
+    renderSpeed();
+    renderGear();
+}
+
+/** @param {number} rpm 0 sampai 1 */
+function setRPM(rpm) {
+    currentRPM = clamp01(rpm);
+    if (!sweeping) renderRPM(currentRPM);
+}
+
+/** @param {number} fuel 0 sampai 1 */
+function setFuel(fuel) {
+    const level = clamp01(fuel);
+    renderLevel('fuel', level, LOW_FUEL, MID_FUEL);
+    $('fuelRing').classList.toggle('mid', level <= MID_FUEL);
+    $('fuelRing').style.strokeDasharray = `${level * 100} 200`;
+    $('fuelRing').classList.toggle('low', level <= LOW_FUEL);
+}
+
+/** @param {number} health 0 sampai 1 */
+function setHealth(health) {
+    const level = clamp01(health);
+    renderLevel('health', level, LOW_HEALTH, MID_HEALTH);
+    if (engineOn && currentHealth !== null && currentHealth - level >= HIT_DROP) {
+        play('flash', [{ opacity: 1 }, { opacity: 0 }], 600);
+        play('panel', [0, 0.5, -0.4, 0.25, -0.1, 0].map(x => ({ transform: `translateX(${x}rem)` })), 400);
+    }
+    currentHealth = level;
+}
+
+/** @param {number|string} gear 0 = netral/mundur */
+function setGear(gear) {
+    const changed = String(gear) !== String(currentGear);
+    currentGear = gear;
+    renderGear();
+    if (changed) play('gear', [{ transform: 'scale(1.6)', opacity: 0.4 }, { transform: 'scale(1)', opacity: 1 }], 220);
+}
+
+/** @param {number} state 0 mati, 1 nyala, 2 lampu jauh */
+function setHeadlights(state) {
+    state = Math.trunc(Number(state)) || 0;
+    $('headlights').classList.toggle('on', state === 1);
+    $('headlights').classList.toggle('beam', state === 2);
+    $('headlights').querySelector('.value').textContent = state === 1 ? 'LOW' : state === 2 ? 'HIGH' : '';
+}
+
+/** @param {boolean} state */
+function setLeftIndicator(state) {
+    setIndicator('left', state);
+}
+
+/** @param {boolean} state */
+function setRightIndicator(state) {
+    setIndicator('right', state);
+}
+
+/** @param {boolean} state sabuk pengaman terpasang/tidak */
+function setSeatbelts(state) {
+    belted = toBool(state);
+    $('seatbelts').classList.toggle('on', belted);
+    $('seatbelts').classList.toggle('bad', !belted);
+}
+
+/** @param {number} mode 0 KMH, 1 MPH, 2 Knots */
+function setSpeedMode(mode) {
+    speedMode = Number(mode) || 0;
+    renderSpeed();
+}
+
+/** @param {number} distance jarak dalam mil, ditampilkan dalam km */
+function setOdometer(distance) {
+    $('odometer').textContent = ((Number(distance) || 0) * KM_PER_MILE).toFixed(1);
+}
+
+/**
+ * TAMBAHAN, tidak ada di template asli JGVRP. Ikon tetap abu-abu tanpa tulisan
+ * sampai game memanggil fungsi ini.
+ * @param {boolean} state true = terkunci, false = tidak terkunci
+ */
+function setLocked(state) {
+    state = toBool(state);
+    if (state === locked) return;
+    locked = state;
+    $('lock').classList.toggle('on', Boolean(state));
+    $('lock').classList.toggle('warn', !state);
+    $('lock').querySelector('.value').textContent = state ? 'LOCKED' : 'UNLOCKED';
+    play('lockIcon', [{ transform: 'scale(1.5)' }, { transform: 'scale(1)' }], 300);
+}
+
+// Tampilan awal sebelum game mengirim data
+$('panel').classList.add('engine-off');
+$('engine').classList.add('bad');
+setSpeed(0);
+setRPM(0);
+setGear(0);
+setFuel(0);
+setHealth(0);
+setSeatbelts(false);
+belted = null;
+setOdometer(0);
+</script>
+    <script>
+// Mode cek. Hanya jalan kalau alamat halaman berisi "#cek" atau "?cek".
+// Menampilkan nilai asli yang dikirim game. Tidak ada data yang dikirim keluar.
+if (/cek/.test(location.search + location.hash)) {
+    const NAMES = ['setEngine', 'setSpeed', 'setRPM', 'setFuel', 'setHealth', 'setGear', 'setHeadlights',
+        'setLeftIndicator', 'setRightIndicator', 'setSeatbelts', 'setSpeedMode', 'setOdometer', 'setLocked'];
+    const calls = {};
+    const notes = [];
+    const note = text => {
+        text = String(text).slice(0, 90);
+        if (notes.indexOf(text) < 0) notes.unshift(text);
+        notes.length = Math.min(notes.length, 5);
+    };
+    const show = value => {
+        const text = typeof value === 'number' ? String(Math.round(value * 1000) / 1000) : JSON.stringify(value);
+        return `${text} (${typeof value})`;
+    };
+
+    NAMES.forEach(name => {
+        const original = window[name];
+        window[name] = function (value) {
+            const call = calls[name] = calls[name] || { count: 0, seen: [] };
+            call.count++;
+            call.last = show(value);
+            if (typeof value !== 'number' || name === 'setHeadlights' || name === 'setGear') {
+                if (call.seen.indexOf(call.last) < 0 && call.seen.length < 8) call.seen.push(call.last);
+            }
+            return original.apply(this, arguments);
+        };
+    });
+    window.addEventListener('error', event => note(`error: ${event.message}`));
+    window.addEventListener('message', event => note(`message: ${JSON.stringify(event.data)}`));
+
+    const box = document.createElement('pre');
+    box.style.cssText = 'position:fixed;left:20px;top:20px;margin:0;padding:12px 16px;background:rgba(0,0,0,.85);color:#fff;font:15px/1.45 Consolas,monospace;border-radius:8px';
+    document.body.appendChild(box);
+    setInterval(() => {
+        const rows = NAMES.map(name => {
+            const call = calls[name];
+            const label = (name + ' '.repeat(18)).slice(0, 18);
+            if (!call) return `${label}BELUM ADA`;
+            const seen = call.seen.length > 1 ? `  pernah: ${call.seen.map(s => s.split(' (')[0]).join(', ')}` : '';
+            return `${label}${call.last}  x${call.count}${seen}`;
+        });
+        box.textContent = `MODE CEK - data asli dari game\n\n${rows.join('\n')}\n\nAnimasi: ${calm ? 'DIMATIKAN oleh Windows' : 'aktif'}`
+            + (notes.length ? `\n${notes.join('\n')}` : '');
+    }, 200);
+}
+</script>
+    <script>
+// Data simulasi. Hanya jalan kalau alamat halaman berisi "#demo" atau "?demo".
+if (/demo/.test(location.search + location.hash)) {
+    document.documentElement.classList.add('demo');
+    const TOP = [0, 12, 22, 33, 45, 58]; // kecepatan maksimum tiap gigi (m/s)
+    const LOOP = 32;
+    let miles = 123.4;
+    let last = 0;
+
+    setSpeedMode(0);
+    setInterval(() => {
+        const t = (performance.now() / 1000) % LOOP;
+        // 0-2 diam, 2-18 gas, 18-22 jalan stabil, 22-30 rem, sisanya diam
+        let speed = 0;
+        if (t >= 2 && t < 18) speed = 55 * (1 - Math.pow(1 - (t - 2) / 16, 1.8));
+        else if (t >= 18 && t < 22) speed = 55;
+        else if (t >= 22 && t < 30) speed = 55 * (1 - (t - 22) / 8);
+
+        let gear = 1;
+        while (gear < 5 && speed > TOP[gear]) gear++;
+        const low = TOP[gear - 1] * 0.7;
+        const rpm = speed < 0.5 ? 0.18 : 0.25 + 0.72 * (speed - low) / (TOP[gear] - low);
+
+        const now = performance.now();
+        if (last) miles += speed * (now - last) / 1000 / 1609.344;
+        last = now;
+
+        setEngine(t > 0.8);
+        setSeatbelts(t > 5);
+        setLocked(t > 3 && t < 30.5);
+        setSpeed(speed);
+        setGear(speed < 0.5 ? 0 : gear);
+        setRPM(t > 0.8 ? rpm : 0);
+        setFuel(0.75 - 0.65 * t / LOOP);
+        setHealth(t > 24 ? 0.62 : 0.9);
+        setHeadlights(t < 4 ? 0 : t < 14 ? 1 : 2);
+        setLeftIndicator((t > 5 && t < 9) || t > 26);
+        setRightIndicator((t > 19 && t < 23) || t > 26);
+        setOdometer(miles);
+    }, 50);
+}
+</script>
+</body>
+</html>
